@@ -6,7 +6,10 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.*
@@ -26,6 +29,8 @@ class MainActivity : Activity() {
     private lateinit var cbAnim: CheckBox
     private lateinit var cbKill: CheckBox
     private lateinit var cbGm: CheckBox
+    private lateinit var cbFps: CheckBox
+    private lateinit var btnFps: Button
     private lateinit var spDriver: Spinner
     private val games = LinkedHashMap<String, CheckBox>()
     private val prefs by lazy { getSharedPreferences("zg", MODE_PRIVATE) }
@@ -44,15 +49,24 @@ class MainActivity : Activity() {
     private fun dp(x: Int) = (x * resources.displayMetrics.density).toInt()
 
     // ---------- shell через Shizuku ----------
-    private fun sh(cmd: String): String {
-        val m = Shizuku::class.java.getDeclaredMethod(
-            "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java
-        )
-        m.isAccessible = true
-        val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
-        val out = p.inputStream.bufferedReader().readText() + p.errorStream.bufferedReader().readText()
-        p.waitFor()
-        return out.trim()
+    private fun sh(cmd: String): String = Shell.run(cmd)
+
+    private fun toggleFps() {
+        if (FpsService.active) {
+            stopService(Intent(this, FpsService::class.java))
+            btnFps.text = "СЧЁТЧИК FPS: ВКЛЮЧИТЬ"
+            log("Счётчик FPS выключен")
+            return
+        }
+        if (!ready()) return
+        if (!Settings.canDrawOverlays(this)) {
+            log("Разреши «Поверх других окон» для ZeroGame и нажми снова")
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            return
+        }
+        startForegroundService(Intent(this, FpsService::class.java))
+        btnFps.text = "СЧЁТЧИК FPS: ВЫКЛЮЧИТЬ"
+        log("Счётчик FPS включён: открой любую игру или приложение")
     }
 
     private fun ready(): Boolean {
@@ -85,11 +99,17 @@ class MainActivity : Activity() {
         val sel = games.filter { it.value.isChecked }.keys.toList()
         if (sel.isEmpty()) { log("Выбери хотя бы одну игру"); return }
         if (prefs.contains("saved")) { log("Режим уже включён"); return }
+        if (cbFps.isChecked && !Settings.canDrawOverlays(this)) {
+            log("Разреши «Поверх других окон» для ZeroGame и нажми ВКЛ снова")
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            return
+        }
         val drv = spDriver.selectedItemPosition
         val d90 = cb90.isChecked
         val anim = cbAnim.isChecked
         val kill = cbKill.isChecked
         val gm = cbGm.isChecked
+        val fps = cbFps.isChecked
         Thread {
             try {
                 val saved = JSONObject()
@@ -131,6 +151,10 @@ class MainActivity : Activity() {
                         .forEach { sh("am force-stop ${it.packageName}"); n++ }
                     log("Закрыто фоновых приложений: $n")
                 }
+                if (fps) runOnUiThread {
+                    startForegroundService(Intent(this, FpsService::class.java))
+                    log("Счётчик FPS запущен")
+                }
                 log("ГОТОВО. Запускай игру")
             } catch (e: Exception) {
                 log("Ошибка: ${e.message}")
@@ -145,6 +169,7 @@ class MainActivity : Activity() {
         if (!prefs.contains("saved")) { log("Нечего возвращать"); return }
         Thread {
             try {
+                runOnUiThread { stopService(Intent(this, FpsService::class.java)) }
                 val saved = JSONObject(prefs.getString("saved", "{}")!!)
                 saved.keys().forEach { k ->
                     val v = saved.getString(k)
@@ -202,7 +227,8 @@ class MainActivity : Activity() {
         cbAnim = check("Выключить анимации", true)
         cbGm = check("Game Mode: производительность (Android 12+)", true)
         cbKill = check("Закрыть фоновые приложения", true)
-        listOf(cb90, cbAnim, cbGm, cbKill).forEach { col.addView(it) }
+        cbFps = check("Счётчик FPS поверх игры", true)
+        listOf(cb90, cbAnim, cbGm, cbKill, cbFps).forEach { col.addView(it) }
 
         spDriver = Spinner(this).apply {
             adapter = ArrayAdapter(
@@ -212,6 +238,8 @@ class MainActivity : Activity() {
         }
         col.addView(spDriver)
 
+        btnFps = btn(if (FpsService.active) "СЧЁТЧИК FPS: ВЫКЛЮЧИТЬ" else "СЧЁТЧИК FPS: ВКЛЮЧИТЬ", blue) { toggleFps() }
+        col.addView(btnFps)
         col.addView(btn("ИГРОВОЙ РЕЖИМ ВКЛ", green) { enable() })
         col.addView(btn("ВЕРНУТЬ ВСЁ", red) { restore() })
 
@@ -251,6 +279,7 @@ class MainActivity : Activity() {
             setBackgroundColor(bg)
             addView(col, ViewGroup.LayoutParams(-1, -2))
         })
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
         refresh()
         if (prefs.contains("saved")) log("Режим был включён. Нажми «ВЕРНУТЬ ВСЁ», чтобы откатить")
     }
