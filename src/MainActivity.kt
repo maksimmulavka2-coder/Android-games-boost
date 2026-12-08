@@ -33,6 +33,9 @@ class MainActivity : Activity() {
     private lateinit var cbGm: CheckBox
     private lateinit var cbFps: CheckBox
     private lateinit var btnFps: Button
+    private lateinit var cbDnd: CheckBox; private lateinit var cbScan: CheckBox
+    private lateinit var cbBg: CheckBox; private lateinit var cbDex: CheckBox
+    private lateinit var spScale: Spinner
     private lateinit var spDriver: Spinner
     private val games = LinkedHashMap<String, CheckBox>()
     private val prefs by lazy { getSharedPreferences("zg", MODE_PRIVATE) }
@@ -42,7 +45,8 @@ class MainActivity : Activity() {
         "system min_refresh_rate", "system peak_refresh_rate", "system user_refresh_rate",
         "global angle_gl_driver_selection_pkgs", "global angle_gl_driver_selection_values",
         "global window_animation_scale", "global transition_animation_scale",
-        "global animator_duration_scale"
+        "global animator_duration_scale",
+        "global zen_mode", "global wifi_scan_always_enabled", "global ble_scan_always_enabled"
     )
 
     private val permListener = Shizuku.OnRequestPermissionResultListener { _, _ -> runOnUiThread { refresh() } }
@@ -117,6 +121,7 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
+        if (!::status.isInitialized) return
         val on = prefs.contains("saved")
         status.text = when {
             !Shizuku.pingBinder() -> "Shizuku не запущен"
@@ -144,11 +149,14 @@ class MainActivity : Activity() {
         val kill = cbKill.isChecked
         val gm = cbGm.isChecked
         val fps = cbFps.isChecked
+        val dnd = cbDnd.isChecked; val scan = cbScan.isChecked
+        val bg = cbBg.isChecked; val dex = cbDex.isChecked
+        val scale = listOf("", "0.9", "0.8", "0.7", "0.6")[spScale.selectedItemPosition]
         Thread {
             try {
                 val saved = JSONObject()
                 settingsKeys.forEach { saved.put(it, sh("settings get $it")) }
-                prefs.edit().putString("saved", saved.toString()).putStringSet("games", sel.toSet()).apply()
+                prefs.edit().putString("saved", saved.toString()).putStringSet("games", sel.toSet()).putBoolean("dex", dex).apply()
                 log("Старые настройки сохранены")
 
                 if (d90) {
@@ -172,7 +180,20 @@ class MainActivity : Activity() {
                     log("Анимации выключены")
                 }
                 if (gm) sel.forEach { log("Game Mode ${it}: " + sh("cmd game mode performance $it").ifEmpty { "ok" }) }
-                if (kill) {
+                if (dnd) { sh("settings put global zen_mode 1"); log("Не беспокоить: вкл") }
+                if (scan) {
+                    sh("settings put global wifi_scan_always_enabled 0")
+                    sh("settings put global ble_scan_always_enabled 0")
+                    log("Фоновый поиск Wi-Fi/Bluetooth выключен")
+                }
+                if (scale.isNotEmpty()) sel.forEach {
+                    log("Разрешение $it x$scale: " + sh("cmd game set --mode performance --downscale $scale $it").ifEmpty { "ok" })
+                }
+                if (dex) sel.forEach {
+                    log("Компиляция $it (до минуты)...")
+                    sh("cmd package compile -m speed-profile -f $it")
+                }
+                if (kill || bg) {
                     val keep = HashSet<String>(sel)
                     keep += packageName
                     keep += "moe.shizuku.privileged.api"
@@ -180,12 +201,21 @@ class MainActivity : Activity() {
                         Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0
                     )?.activityInfo?.packageName?.let { keep += it }
                     sh("settings get secure default_input_method").substringBefore('/').let { keep += it }
-                    var n = 0
-                    packageManager.getInstalledApplications(0)
+                    val targets = packageManager.getInstalledApplications(0)
                         .filter { (it.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0 }
-                        .filter { it.packageName !in keep }
-                        .forEach { sh("am force-stop ${it.packageName}"); n++ }
-                    log("Закрыто фоновых приложений: $n")
+                        .map { it.packageName }.filter { it !in keep }
+                    if (bg) {
+                        prefs.edit().putStringSet("bg", targets.toSet()).apply()
+                        targets.forEach {
+                            sh("cmd appops set $it RUN_IN_BACKGROUND ignore; cmd appops set $it RUN_ANY_IN_BACKGROUND ignore")
+                        }
+                        log("Фон запрещён для приложений: ${targets.size}")
+                    }
+                    if (kill) {
+                        targets.forEach { sh("am force-stop $it") }
+                        sh("am kill-all")
+                        log("Закрыто фоновых приложений: ${targets.size}")
+                    }
                 }
                 if (fps) runOnUiThread {
                     startForegroundService(Intent(this, FpsService::class.java))
@@ -212,7 +242,15 @@ class MainActivity : Activity() {
                     val r = if (v == "null" || v.isEmpty()) sh("settings delete $k") else sh("settings put $k $v")
                     log("$k → $v" + if (r.isNotEmpty()) " [$r]" else "")
                 }
-                prefs.getStringSet("games", emptySet())!!.forEach { sh("cmd game mode reset $it") }
+                val dexed = prefs.getBoolean("dex", false)
+                prefs.getStringSet("games", emptySet())!!.forEach {
+                    sh("cmd game reset $it"); sh("cmd game mode standard $it")
+                    if (dexed) sh("cmd package compile --reset $it")
+                }
+                prefs.getStringSet("bg", emptySet())!!.forEach {
+                    sh("cmd appops set $it RUN_IN_BACKGROUND default; cmd appops set $it RUN_ANY_IN_BACKGROUND default")
+                }
+                log("Game Mode, разрешение и фон возвращены")
                 prefs.edit().clear().apply()
                 log("Все настройки возвращены")
             } catch (e: Exception) {
@@ -237,8 +275,6 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Shizuku.addRequestPermissionResultListener(permListener)
-        Shizuku.addBinderReceivedListenerSticky(binderListener)
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -265,7 +301,11 @@ class MainActivity : Activity() {
         cbGm = check("Game Mode: производительность (Android 12+)", true)
         cbKill = check("Закрыть фоновые приложения", true)
         cbFps = check("Счётчик FPS поверх игры", true)
-        listOf(cb90, cbAnim, cbGm, cbKill, cbFps).forEach { col.addView(it) }
+        cbBg = check("Запретить фон приложениям (до отката)", true)
+        cbDnd = check("Не беспокоить на время игры", false)
+        cbScan = check("Выкл. фоновый поиск Wi-Fi/Bluetooth", true)
+        cbDex = check("Оптимизировать код игр (dexopt)", false)
+        listOf(cb90, cbAnim, cbGm, cbKill, cbBg, cbDnd, cbScan, cbDex, cbFps).forEach { col.addView(it) }
 
         spDriver = Spinner(this).apply {
             adapter = ArrayAdapter(
@@ -274,6 +314,14 @@ class MainActivity : Activity() {
             )
         }
         col.addView(spDriver)
+        spScale = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Разрешение игры: не менять", "Разрешение игры: 0.9x", "Разрешение игры: 0.8x",
+                    "Разрешение игры: 0.7x", "Разрешение игры: 0.6x")
+            )
+        }
+        col.addView(spScale)
 
         btnFps = btn(if (FpsService.active) "СЧЁТЧИК FPS: ВЫКЛЮЧИТЬ" else "СЧЁТЧИК FPS: ВКЛЮЧИТЬ", blue) { toggleFps() }
         col.addView(btnFps)
@@ -318,6 +366,8 @@ class MainActivity : Activity() {
             addView(col, ViewGroup.LayoutParams(-1, -2))
         })
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
+        Shizuku.addRequestPermissionResultListener(permListener)
+        Shizuku.addBinderReceivedListenerSticky(binderListener)
         refresh()
         if (prefs.contains("saved")) log("Режим был включён. Нажми «ВЕРНУТЬ ВСЁ», чтобы откатить")
     }
