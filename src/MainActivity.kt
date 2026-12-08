@@ -1,6 +1,8 @@
 package com.zerogame
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -69,12 +71,44 @@ class MainActivity : Activity() {
         log("Счётчик FPS включён: открой любую игру или приложение")
     }
 
+    private fun diag() {
+        if (!ready()) return
+        log("Собираю диагностику...")
+        Thread {
+            try {
+                val f = "grep -i -E 'refresh|fps|hz|frame|smooth|screen_rate'"
+                val sb = StringBuilder()
+                sb.append("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\n")
+                sb.append("${Build.DISPLAY}\n")
+                for (ns in listOf("system", "global", "secure"))
+                    sb.append("--- settings $ns\n").append(sh("settings list $ns | $f | head -40")).append("\n")
+                sb.append("--- dumpsys display\n")
+                    .append(sh("dumpsys display | grep -i -E 'fps|refreshrate|supportedmodes|mode' | head -50")).append("\n")
+                sb.append("--- prop\n").append(sh("getprop | $f | head -30")).append("\n")
+                val t = sb.toString()
+                runOnUiThread {
+                    (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("zerogame", t))
+                    logView.append(t + "\n")
+                    Toast.makeText(this, "Скопировано в буфер: вставь в чат", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                log("Ошибка диагностики: ${e.message}")
+            }
+        }.start()
+    }
+
     private fun ready(): Boolean {
-        if (!Shizuku.pingBinder()) { log("Shizuku не запущен"); return false }
+        if (!Shizuku.pingBinder()) { warn("Shizuku не запущен"); return false }
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-            log("Нет доступа: нажми «Дать доступ Shizuku»"); return false
+            warn("Нет доступа: нажми «Дать доступ Shizuku»"); return false
         }
         return true
+    }
+
+    private fun warn(s: String) {
+        log(s)
+        runOnUiThread { Toast.makeText(this, s, Toast.LENGTH_LONG).show() }
     }
 
     private fun log(s: String) = runOnUiThread {
@@ -118,10 +152,12 @@ class MainActivity : Activity() {
                 log("Старые настройки сохранены")
 
                 if (d90) {
-                    sh("settings put system min_refresh_rate 90")
-                    sh("settings put system peak_refresh_rate 90")
-                    sh("settings put system user_refresh_rate 90")
-                    log("Частота 90 Гц")
+                    listOf("min_refresh_rate", "peak_refresh_rate", "user_refresh_rate").forEach { k ->
+                        val r = sh("settings put system $k 90")
+                        if (r.isNotEmpty()) log("$k: $r")
+                    }
+                    log("90 Гц записано: min=" + sh("settings get system min_refresh_rate") +
+                        " peak=" + sh("settings get system peak_refresh_rate"))
                 }
                 if (drv > 0) {
                     val v = if (drv == 1) "angle" else "native"
@@ -173,7 +209,8 @@ class MainActivity : Activity() {
                 val saved = JSONObject(prefs.getString("saved", "{}")!!)
                 saved.keys().forEach { k ->
                     val v = saved.getString(k)
-                    if (v == "null" || v.isEmpty()) sh("settings delete $k") else sh("settings put $k $v")
+                    val r = if (v == "null" || v.isEmpty()) sh("settings delete $k") else sh("settings put $k $v")
+                    log("$k → $v" + if (r.isNotEmpty()) " [$r]" else "")
                 }
                 prefs.getStringSet("games", emptySet())!!.forEach { sh("cmd game mode reset $it") }
                 prefs.edit().clear().apply()
@@ -242,6 +279,7 @@ class MainActivity : Activity() {
         col.addView(btnFps)
         col.addView(btn("ИГРОВОЙ РЕЖИМ ВКЛ", green) { enable() })
         col.addView(btn("ВЕРНУТЬ ВСЁ", red) { restore() })
+        col.addView(btn("ДИАГНОСТИКА (копирует в буфер)", Color.DKGRAY) { diag() })
 
         col.addView(TextView(this).apply {
             text = "Игры:"; textSize = 16f; setTextColor(Color.WHITE); setPadding(0, dp(16), 0, 0)
