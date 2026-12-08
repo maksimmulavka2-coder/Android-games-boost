@@ -1,0 +1,263 @@
+package com.zerogame
+
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.*
+import org.json.JSONObject
+import rikka.shizuku.Shizuku
+
+class MainActivity : Activity() {
+    private val bg = Color.parseColor("#0F1115")
+    private val green = Color.parseColor("#2ECC71")
+    private val red = Color.parseColor("#E74C3C")
+    private val blue = Color.parseColor("#2F6FDE")
+
+    private lateinit var status: TextView
+    private lateinit var logView: TextView
+    private lateinit var logScroll: ScrollView
+    private lateinit var cb90: CheckBox
+    private lateinit var cbAnim: CheckBox
+    private lateinit var cbKill: CheckBox
+    private lateinit var cbGm: CheckBox
+    private lateinit var spDriver: Spinner
+    private val games = LinkedHashMap<String, CheckBox>()
+    private val prefs by lazy { getSharedPreferences("zg", MODE_PRIVATE) }
+
+    // "пространство ключ" — значения этих настроек сохраняются перед включением и возвращаются после
+    private val settingsKeys = listOf(
+        "system min_refresh_rate", "system peak_refresh_rate", "system user_refresh_rate",
+        "global angle_gl_driver_selection_pkgs", "global angle_gl_driver_selection_values",
+        "global window_animation_scale", "global transition_animation_scale",
+        "global animator_duration_scale"
+    )
+
+    private val permListener = Shizuku.OnRequestPermissionResultListener { _, _ -> runOnUiThread { refresh() } }
+    private val binderListener = Shizuku.OnBinderReceivedListener { runOnUiThread { refresh() } }
+
+    private fun dp(x: Int) = (x * resources.displayMetrics.density).toInt()
+
+    // ---------- shell через Shizuku ----------
+    private fun sh(cmd: String): String {
+        val m = Shizuku::class.java.getDeclaredMethod(
+            "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java
+        )
+        m.isAccessible = true
+        val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
+        val out = p.inputStream.bufferedReader().readText() + p.errorStream.bufferedReader().readText()
+        p.waitFor()
+        return out.trim()
+    }
+
+    private fun ready(): Boolean {
+        if (!Shizuku.pingBinder()) { log("Shizuku не запущен"); return false }
+        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+            log("Нет доступа: нажми «Дать доступ Shizuku»"); return false
+        }
+        return true
+    }
+
+    private fun log(s: String) = runOnUiThread {
+        logView.append("> $s\n")
+        logScroll.post { logScroll.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    private fun refresh() {
+        val on = prefs.contains("saved")
+        status.text = when {
+            !Shizuku.pingBinder() -> "Shizuku не запущен"
+            Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED -> "Нет доступа к Shizuku"
+            on -> "Игровой режим: ВКЛ"
+            else -> "Готово · режим выключен"
+        }
+        status.setTextColor(if (on) green else Color.LTGRAY)
+    }
+
+    // ---------- включить ----------
+    private fun enable() {
+        if (!ready()) return
+        val sel = games.filter { it.value.isChecked }.keys.toList()
+        if (sel.isEmpty()) { log("Выбери хотя бы одну игру"); return }
+        if (prefs.contains("saved")) { log("Режим уже включён"); return }
+        val drv = spDriver.selectedItemPosition
+        val d90 = cb90.isChecked
+        val anim = cbAnim.isChecked
+        val kill = cbKill.isChecked
+        val gm = cbGm.isChecked
+        Thread {
+            try {
+                val saved = JSONObject()
+                settingsKeys.forEach { saved.put(it, sh("settings get $it")) }
+                prefs.edit().putString("saved", saved.toString()).putStringSet("games", sel.toSet()).apply()
+                log("Старые настройки сохранены")
+
+                if (d90) {
+                    sh("settings put system min_refresh_rate 90")
+                    sh("settings put system peak_refresh_rate 90")
+                    sh("settings put system user_refresh_rate 90")
+                    log("Частота 90 Гц")
+                }
+                if (drv > 0) {
+                    val v = if (drv == 1) "angle" else "native"
+                    sh("settings put global angle_gl_driver_selection_pkgs ${sel.joinToString(",")}")
+                    sh("settings put global angle_gl_driver_selection_values ${sel.joinToString(",") { v }}")
+                    log("Драйвер: $v (перезапусти игру)")
+                }
+                if (anim) {
+                    sh("settings put global window_animation_scale 0")
+                    sh("settings put global transition_animation_scale 0")
+                    sh("settings put global animator_duration_scale 0")
+                    log("Анимации выключены")
+                }
+                if (gm) sel.forEach { log("Game Mode ${it}: " + sh("cmd game mode performance $it").ifEmpty { "ok" }) }
+                if (kill) {
+                    val keep = HashSet<String>(sel)
+                    keep += packageName
+                    keep += "moe.shizuku.privileged.api"
+                    packageManager.resolveActivity(
+                        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0
+                    )?.activityInfo?.packageName?.let { keep += it }
+                    sh("settings get secure default_input_method").substringBefore('/').let { keep += it }
+                    var n = 0
+                    packageManager.getInstalledApplications(0)
+                        .filter { (it.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0 }
+                        .filter { it.packageName !in keep }
+                        .forEach { sh("am force-stop ${it.packageName}"); n++ }
+                    log("Закрыто фоновых приложений: $n")
+                }
+                log("ГОТОВО. Запускай игру")
+            } catch (e: Exception) {
+                log("Ошибка: ${e.message}")
+            }
+            runOnUiThread { refresh() }
+        }.start()
+    }
+
+    // ---------- вернуть ----------
+    private fun restore() {
+        if (!ready()) return
+        if (!prefs.contains("saved")) { log("Нечего возвращать"); return }
+        Thread {
+            try {
+                val saved = JSONObject(prefs.getString("saved", "{}")!!)
+                saved.keys().forEach { k ->
+                    val v = saved.getString(k)
+                    if (v == "null" || v.isEmpty()) sh("settings delete $k") else sh("settings put $k $v")
+                }
+                prefs.getStringSet("games", emptySet())!!.forEach { sh("cmd game mode reset $it") }
+                prefs.edit().clear().apply()
+                log("Все настройки возвращены")
+            } catch (e: Exception) {
+                log("Ошибка: ${e.message}")
+            }
+            runOnUiThread { refresh() }
+        }.start()
+    }
+
+    // ---------- UI ----------
+    private fun btn(text: String, color: Int, onClick: () -> Unit) = Button(this).apply {
+        this.text = text
+        setTextColor(Color.WHITE)
+        setBackgroundColor(color)
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+    }
+
+    private fun check(text: String, on: Boolean) = CheckBox(this).apply {
+        this.text = text; isChecked = on; setTextColor(Color.WHITE)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Shizuku.addRequestPermissionResultListener(permListener)
+        Shizuku.addBinderReceivedListenerSticky(binderListener)
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(32), dp(16), dp(24))
+        }
+        col.addView(TextView(this).apply {
+            text = "ZeroGame"; textSize = 26f; setTextColor(green); setTypeface(null, Typeface.BOLD)
+        })
+        status = TextView(this).apply { textSize = 15f; setPadding(0, dp(4), 0, dp(8)) }
+        col.addView(status)
+
+        col.addView(btn("Открыть Shizuku", Color.DKGRAY) {
+            val i = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+            if (i != null) startActivity(i) else log("Shizuku не установлен")
+        })
+        col.addView(btn("Дать доступ Shizuku", Color.DKGRAY) {
+            if (!Shizuku.pingBinder()) log("Сначала запусти Shizuku")
+            else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) log("Доступ уже есть")
+            else Shizuku.requestPermission(1)
+        })
+
+        cb90 = check("Постоянные 90 Гц", true)
+        cbAnim = check("Выключить анимации", true)
+        cbGm = check("Game Mode: производительность (Android 12+)", true)
+        cbKill = check("Закрыть фоновые приложения", true)
+        listOf(cb90, cbAnim, cbGm, cbKill).forEach { col.addView(it) }
+
+        spDriver = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Драйвер: не менять", "Драйвер: ANGLE (через Vulkan)", "Драйвер: нативный GLES")
+            )
+        }
+        col.addView(spDriver)
+
+        col.addView(btn("ИГРОВОЙ РЕЖИМ ВКЛ", green) { enable() })
+        col.addView(btn("ВЕРНУТЬ ВСЁ", red) { restore() })
+
+        col.addView(TextView(this).apply {
+            text = "Игры:"; textSize = 16f; setTextColor(Color.WHITE); setPadding(0, dp(16), 0, 0)
+        })
+        val pm = packageManager
+        pm.getInstalledApplications(0)
+            .filter { (it.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0 }
+            .filter { it.packageName != packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
+            .sortedBy { pm.getApplicationLabel(it).toString().lowercase() }
+            .forEach { app ->
+                val cb = check(pm.getApplicationLabel(app).toString(), false)
+                games[app.packageName] = cb
+                val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                row.addView(cb, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(Button(this).apply {
+                    text = "▶"
+                    setOnClickListener { pm.getLaunchIntentForPackage(app.packageName)?.let { startActivity(it) } }
+                }, LinearLayout.LayoutParams(dp(56), -2))
+                col.addView(row)
+            }
+
+        col.addView(TextView(this).apply {
+            text = "Журнал:"; textSize = 16f; setTextColor(Color.WHITE); setPadding(0, dp(16), 0, 0)
+        })
+        logView = TextView(this).apply {
+            setTextColor(green); typeface = Typeface.MONOSPACE; textSize = 12f; setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        logScroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#060708"))
+            addView(logView)
+        }
+        col.addView(logScroll, LinearLayout.LayoutParams(-1, dp(180)))
+
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(bg)
+            addView(col, ViewGroup.LayoutParams(-1, -2))
+        })
+        refresh()
+        if (prefs.contains("saved")) log("Режим был включён. Нажми «ВЕРНУТЬ ВСЁ», чтобы откатить")
+    }
+
+    override fun onDestroy() {
+        Shizuku.removeRequestPermissionResultListener(permListener)
+        Shizuku.removeBinderReceivedListener(binderListener)
+        super.onDestroy()
+    }
+}
