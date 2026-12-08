@@ -17,6 +17,7 @@ android {
         getByName("main") {
             manifest.srcFile("AndroidManifest.xml")
             java.setSrcDirs(listOf("src"))
+            res.setSrcDirs(listOf("res"))
         }
     }
     compileOptions {
