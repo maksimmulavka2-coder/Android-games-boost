@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import org.json.JSONObject
@@ -46,7 +47,7 @@ class MainActivity : Activity() {
         "global angle_gl_driver_selection_pkgs", "global angle_gl_driver_selection_values",
         "global window_animation_scale", "global transition_animation_scale",
         "global animator_duration_scale",
-        "global zen_mode", "global wifi_scan_always_enabled", "global ble_scan_always_enabled"
+        "global zen_mode", "global unisoc.display_refreshrate", "global wifi_scan_always_enabled", "global ble_scan_always_enabled"
     )
 
     private val permListener = Shizuku.OnRequestPermissionResultListener { _, _ -> runOnUiThread { refresh() } }
@@ -102,6 +103,39 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun diagFps() {
+        if (!ready()) return
+        warn("Через 10 секунд соберу данные. Открой игру!")
+        Thread {
+            try {
+                Thread.sleep(10000)
+                val sb = StringBuilder()
+                val top = sh("dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity' | head -3")
+                sb.append("--- top\n").append(top).append("\n")
+                val pkg = Regex("u\\d+ ([\\w.]+)/").find(top)?.groupValues?.get(1)
+                sb.append("pkg=$pkg\n--- layers\n")
+                if (pkg != null) {
+                    val layers = sh("dumpsys SurfaceFlinger --list | grep '$pkg'")
+                    sb.append(layers).append("\n")
+                    layers.lines().take(4).forEach { l ->
+                        sb.append("--- latency $l\n")
+                            .append(sh("dumpsys SurfaceFlinger --latency '${l.trim()}' | head -6")).append("\n")
+                    }
+                }
+                sb.append("--- SF list head\n").append(sh("dumpsys SurfaceFlinger --list | head -5")).append("\n")
+                val t = sb.toString()
+                runOnUiThread {
+                    (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("zerogame", t))
+                    logView.append(t + "\n")
+                    Toast.makeText(this, "Скопировано в буфер: вставь в чат", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                log("Ошибка диагностики FPS: ${e.message}")
+            }
+        }.start()
+    }
+
     private fun ready(): Boolean {
         if (!Shizuku.pingBinder()) { warn("Shizuku не запущен"); return false }
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
@@ -133,11 +167,15 @@ class MainActivity : Activity() {
     }
 
     // ---------- включить ----------
-    private fun enable() {
+    private fun enable(launch: Boolean = false) {
         if (!ready()) return
-        val sel = games.filter { it.value.isChecked }.keys.toList()
+        val sel = listOfNotNull(current)
         if (sel.isEmpty()) { log("Выбери хотя бы одну игру"); return }
-        if (prefs.contains("saved")) { log("Режим уже включён"); return }
+        if (prefs.contains("saved")) {
+            log("Режим уже включён")
+            if (launch) packageManager.getLaunchIntentForPackage(sel[0])?.let { startActivity(it) }
+            return
+        }
         if (cbFps.isChecked && !Settings.canDrawOverlays(this)) {
             log("Разреши «Поверх других окон» для ZeroGame и нажми ВКЛ снова")
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
@@ -156,7 +194,7 @@ class MainActivity : Activity() {
             try {
                 val saved = JSONObject()
                 settingsKeys.forEach { saved.put(it, sh("settings get $it")) }
-                prefs.edit().putString("saved", saved.toString()).putStringSet("games", sel.toSet()).putBoolean("dex", dex).apply()
+                prefs.edit().putString("saved", saved.toString()).putStringSet("games", sel.toSet()).putBoolean("dex", dex).putBoolean("pm", d90).apply()
                 log("Старые настройки сохранены")
 
                 if (d90) {
@@ -166,6 +204,15 @@ class MainActivity : Activity() {
                     }
                     log("90 Гц записано: min=" + sh("settings get system min_refresh_rate") +
                         " peak=" + sh("settings get system peak_refresh_rate"))
+                    // Unisoc (realme C61 и др.): свой ключ частоты
+                    sh("settings put global unisoc.display_refreshrate 90")
+                    // Android 14+: предпочитаемый режим экрана
+                    val wh = Regex("(\\d+)x(\\d+)").find(sh("wm size"))
+                    if (wh != null) {
+                        val r = sh("cmd display set-user-preferred-display-mode ${wh.groupValues[1]} ${wh.groupValues[2]} 90")
+                        if (r.isNotEmpty()) log("режим экрана: $r")
+                    }
+                    log("Дисплей: " + sh("dumpsys display | grep -i -E 'mActiveModeId|renderFrameRate' | head -2").replace("\n", " | "))
                 }
                 if (drv > 0) {
                     val v = if (drv == 1) "angle" else "native"
@@ -221,7 +268,10 @@ class MainActivity : Activity() {
                     startForegroundService(Intent(this, FpsService::class.java))
                     log("Счётчик FPS запущен")
                 }
-                log("ГОТОВО. Запускай игру")
+                log("ГОТОВО")
+                if (launch) runOnUiThread {
+                    packageManager.getLaunchIntentForPackage(sel[0])?.let { startActivity(it) }
+                }
             } catch (e: Exception) {
                 log("Ошибка: ${e.message}")
             }
@@ -242,6 +292,8 @@ class MainActivity : Activity() {
                     val r = if (v == "null" || v.isEmpty()) sh("settings delete $k") else sh("settings put $k $v")
                     log("$k → $v" + if (r.isNotEmpty()) " [$r]" else "")
                 }
+                if (prefs.getBoolean("pm", false))
+                    log("Режим экрана: " + sh("cmd display clear-user-preferred-display-mode").ifEmpty { "сброшен" })
                 val dexed = prefs.getBoolean("dex", false)
                 prefs.getStringSet("games", emptySet())!!.forEach {
                     sh("cmd game reset $it"); sh("cmd game mode standard $it")
@@ -273,19 +325,62 @@ class MainActivity : Activity() {
         this.text = text; isChecked = on; setTextColor(Color.WHITE)
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    private class AppItem(val pkg: String, val label: String, val icon: android.graphics.drawable.Drawable)
 
+    private val apps: List<AppItem> by lazy {
+        val pm = packageManager
+        pm.getInstalledApplications(0)
+            .filter { (it.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0 }
+            .filter { it.packageName != packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
+            .map { AppItem(it.packageName, pm.getApplicationLabel(it).toString(), pm.getApplicationIcon(it)) }
+            .sortedBy { it.label.lowercase() }
+    }
+    private lateinit var root: ScrollView
+    private var screen = 0
+    private var current: String? = null
+
+    private fun put(col: LinearLayout, v: View) {
+        (v.parent as? ViewGroup)?.removeView(v)
+        col.addView(v)
+    }
+
+    private fun title(t: String) = TextView(this).apply {
+        text = t; textSize = 16f; setTextColor(Color.WHITE); setPadding(0, dp(16), 0, dp(4))
+    }
+
+    private fun page(): LinearLayout {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(32), dp(16), dp(24))
         }
-        col.addView(TextView(this).apply {
-            text = "ZeroGame"; textSize = 26f; setTextColor(green); setTypeface(null, Typeface.BOLD)
-        })
-        status = TextView(this).apply { textSize = 15f; setPadding(0, dp(4), 0, dp(8)) }
-        col.addView(status)
+        root.removeAllViews()
+        root.addView(col, ViewGroup.LayoutParams(-1, -2))
+        root.scrollTo(0, 0)
+        return col
+    }
 
+    private fun appRow(icon: android.graphics.drawable.Drawable, name: String, sub: String?) =
+        LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setBackgroundColor(Color.parseColor("#1A1D24"))
+            addView(ImageView(context).apply { setImageDrawable(icon) }, LinearLayout.LayoutParams(dp(44), dp(44)))
+            val tx = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+            tx.addView(TextView(context).apply { text = name; textSize = 16f; setTextColor(Color.WHITE) })
+            if (sub != null) tx.addView(TextView(context).apply { text = sub; textSize = 11f; setTextColor(Color.GRAY) })
+            addView(tx, LinearLayout.LayoutParams(0, -2, 1f))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
+        }
+
+    // ---------- главный экран ----------
+    private fun showHome() {
+        screen = 0; current = null
+        val col = page()
+        col.addView(TextView(this).apply {
+            text = "ZeroGame"; textSize = 28f; setTextColor(green); setTypeface(null, Typeface.BOLD)
+        })
+        col.addView(TextView(this).apply { text = "Игровой режим для Android"; setTextColor(Color.GRAY) })
+        put(col, status)
         col.addView(btn("Открыть Shizuku", Color.DKGRAY) {
             val i = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
             if (i != null) startActivity(i) else log("Shizuku не установлен")
@@ -295,86 +390,32 @@ class MainActivity : Activity() {
             else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) log("Доступ уже есть")
             else Shizuku.requestPermission(1)
         })
-
-        cb90 = check("Постоянные 90 Гц", true)
-        cbAnim = check("Выключить анимации", true)
-        cbGm = check("Game Mode: производительность (Android 12+)", true)
-        cbKill = check("Закрыть фоновые приложения", true)
-        cbFps = check("Счётчик FPS поверх игры", true)
-        cbBg = check("Запретить фон приложениям (до отката)", true)
-        cbDnd = check("Не беспокоить на время игры", false)
-        cbScan = check("Выкл. фоновый поиск Wi-Fi/Bluetooth", true)
-        cbDex = check("Оптимизировать код игр (dexopt)", false)
-        listOf(cb90, cbAnim, cbGm, cbKill, cbBg, cbDnd, cbScan, cbDex, cbFps).forEach { col.addView(it) }
-
-        spDriver = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("Драйвер: не менять", "Драйвер: ANGLE (через Vulkan)", "Драйвер: нативный GLES")
-            )
-        }
-        col.addView(spDriver)
-        spScale = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("Разрешение игры: не менять", "Разрешение игры: 0.9x", "Разрешение игры: 0.8x",
-                    "Разрешение игры: 0.7x", "Разрешение игры: 0.6x")
-            )
-        }
-        col.addView(spScale)
-
-        btnFps = btn(if (FpsService.active) "СЧЁТЧИК FPS: ВЫКЛЮЧИТЬ" else "СЧЁТЧИК FPS: ВКЛЮЧИТЬ", blue) { toggleFps() }
-        col.addView(btnFps)
-        col.addView(btn("ИГРОВОЙ РЕЖИМ ВКЛ", green) { enable() })
+        put(col, btnFps)
         col.addView(btn("ВЕРНУТЬ ВСЁ", red) { restore() })
+
+        col.addView(title("Выбери игру:"))
+        apps.forEach { a ->
+            val row = appRow(a.icon, a.label, null)
+            row.setOnClickListener { showGame(a.pkg) }
+            col.addView(row)
+        }
+
+        col.addView(title("Журнал:"))
+        put(col, logScroll)
         col.addView(btn("ДИАГНОСТИКА (копирует в буфер)", Color.DKGRAY) { diag() })
-
-        col.addView(TextView(this).apply {
-            text = "Игры:"; textSize = 16f; setTextColor(Color.WHITE); setPadding(0, dp(16), 0, 0)
-        })
-        val pm = packageManager
-        pm.getInstalledApplications(0)
-            .filter { (it.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0 }
-            .filter { it.packageName != packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
-            .sortedBy { pm.getApplicationLabel(it).toString().lowercase() }
-            .forEach { app ->
-                val cb = check(pm.getApplicationLabel(app).toString(), false)
-                games[app.packageName] = cb
-                val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-                row.addView(cb, LinearLayout.LayoutParams(0, -2, 1f))
-                row.addView(Button(this).apply {
-                    text = "▶"
-                    setOnClickListener { pm.getLaunchIntentForPackage(app.packageName)?.let { startActivity(it) } }
-                }, LinearLayout.LayoutParams(dp(56), -2))
-                col.addView(row)
-            }
-
-        col.addView(TextView(this).apply {
-            text = "Журнал:"; textSize = 16f; setTextColor(Color.WHITE); setPadding(0, dp(16), 0, 0)
-        })
-        logView = TextView(this).apply {
-            setTextColor(green); typeface = Typeface.MONOSPACE; textSize = 12f; setPadding(dp(8), dp(8), dp(8), dp(8))
-        }
-        logScroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#060708"))
-            addView(logView)
-        }
-        col.addView(logScroll, LinearLayout.LayoutParams(-1, dp(180)))
-
-        setContentView(ScrollView(this).apply {
-            setBackgroundColor(bg)
-            addView(col, ViewGroup.LayoutParams(-1, -2))
-        })
-        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
-        Shizuku.addRequestPermissionResultListener(permListener)
-        Shizuku.addBinderReceivedListenerSticky(binderListener)
+        col.addView(btn("ДИАГНОСТИКА FPS (открой игру за 10 с)", Color.DKGRAY) { diagFps() })
         refresh()
-        if (prefs.contains("saved")) log("Режим был включён. Нажми «ВЕРНУТЬ ВСЁ», чтобы откатить")
     }
 
-    override fun onDestroy() {
-        Shizuku.removeRequestPermissionResultListener(permListener)
-        Shizuku.removeBinderReceivedListener(binderListener)
-        super.onDestroy()
-    }
-}
+    // ---------- меню игры ----------
+    private fun showGame(pkg: String) {
+        screen = 1; current = pkg
+        val a = apps.first { it.pkg == pkg }
+        val col = page()
+        col.addView(btn("◀ Назад к списку игр", Color.DKGRAY) { showHome() })
+        val head = appRow(a.icon, a.label, a.pkg)
+        col.addView(head)
+        put(col, status)
+        col.addView(btn("▶ ВКЛЮЧИТЬ РЕЖИМ И ЗАПУСТИТЬ", green) { enable(true) })
+        col.addView(btn("Только включить режим", blue) { enable(false) })
+        col.addVie
