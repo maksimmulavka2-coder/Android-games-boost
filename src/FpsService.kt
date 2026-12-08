@@ -89,20 +89,27 @@ class FpsService : Service() {
     private fun loop() {
         val h = Handler(Looper.getMainLooper())
         while (running) {
-            var text = "FPS --"
+            var text: String
             try {
                 val top = Shell.run("dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity' | head -1")
-                val pkg = Regex("u\\d+ ([\\w.]+)/").find(top)?.groupValues?.get(1)?.takeIf { it != packageName }
-                if (pkg != null) {
-                    if (layerPkg != pkg || layer == null) { layer = findLayer(pkg); layerPkg = pkg }
-                    if (avgPkg != pkg) { avgPkg = pkg; sum = 0; cnt = 0 }
-                    val l = layer
-                    if (l != null) {
-                        val fps = measure(l)
-                        if (fps < 0) layer = null else {
-                            if (fps > 0) { sum += fps; cnt++ }
-                            text = "FPS $fps" + if (cnt > 0) " · ср. ${sum / cnt}" else ""
+                val pkg = Regex("u\\d+ ([\\w.]+)/").find(top)?.groupValues?.get(1)
+                if (pkg == null) text = "FPS -- (нет окна)"
+                else if (pkg == packageName) text = "FPS --"
+                else {
+                    if (avgPkg != pkg) { avgPkg = pkg; sum = 0; cnt = 0; layer = null }
+                    var fps = layer?.let { measure(it) } ?: -1
+                    if (fps <= 0) {
+                        var best = fps
+                        for (c in candidates(pkg)) {
+                            val f = measure(c)
+                            if (f > best) { best = f; layer = c }
                         }
+                        fps = best
+                    }
+                    if (fps < 0) text = "FPS -- (нет слоя)\n$pkg"
+                    else {
+                        if (fps > 0) { sum += fps; cnt++ }
+                        text = "FPS $fps" + if (cnt > 0) " · ср. ${sum / cnt}" else ""
                     }
                 }
             } catch (e: Exception) {
@@ -113,22 +120,23 @@ class FpsService : Service() {
         }
     }
 
-    private fun findLayer(pkg: String): String? {
-        val list = Shell.run("dumpsys SurfaceFlinger --list").lines().map { it.trim() }.filter { it.contains(pkg) }
-        return list.firstOrNull { it.startsWith("SurfaceView") } ?: list.firstOrNull()
-    }
+    private fun candidates(pkg: String): List<String> =
+        Shell.run("dumpsys SurfaceFlinger --list").lines().map { it.trim() }
+            .filter { it.contains(pkg) && !it.startsWith("Background") }.take(8)
 
-    // Считает кадры, показанные за последнюю секунду. -1 = слой не найден.
+    // Кадры за последнюю секунду. -1 = слой не найден, 0 = кадров нет.
     private fun measure(layer: String): Int {
         val lines = Shell.run("dumpsys SurfaceFlinger --latency '$layer'").lines()
         if (lines.size < 3) return -1
-        val ts = lines.drop(1).mapNotNull {
-            it.trim().split(Regex("\\s+")).getOrNull(1)?.toLongOrNull()
-        }.filter { it > 0 && it != Long.MAX_VALUE }
-        if (ts.size < 2) return 0
-        val last = ts.max()
-        if (System.nanoTime() - last > 2_000_000_000L) return 0
-        return ts.count { it >= last - 1_000_000_000L }
+        val rows = lines.drop(1).map { it.trim().split(Regex("\\s+")) }
+        for (col in intArrayOf(1, 2, 0)) {
+            val ts = rows.mapNotNull { it.getOrNull(col)?.toLongOrNull() }.filter { it > 0 && it != Long.MAX_VALUE }
+            if (ts.size < 2) continue
+            val last = ts.max()
+            if (System.nanoTime() - last > 2_000_000_000L) return 0
+            return ts.count { it >= last - 1_000_000_000L }
+        }
+        return 0
     }
 
     override fun onDestroy() {
