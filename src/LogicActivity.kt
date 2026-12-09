@@ -132,6 +132,7 @@ abstract class LogicActivity : BaseActivity() {
         val gm = cbGm.isChecked; val kill = cbKill.isChecked; val bgOff = cbBg.isChecked
         val dnd = cbDnd.isChecked; val scan = cbScan.isChecked; val dex = cbDex.isChecked
         val d90 = cb90.isChecked
+        busy(true)
         Thread {
             try {
                 snap(listOf())
@@ -177,6 +178,7 @@ abstract class LogicActivity : BaseActivity() {
         if (!ready()) return
         val sc = if (spAnim.selectedItemPosition == 0) "0" else "0.5"
         val blur = cbBlur.isChecked; val fpm = cbFpm.isChecked
+        busy(true)
         Thread {
             try {
                 snap(kAnim)
@@ -207,6 +209,7 @@ abstract class LogicActivity : BaseActivity() {
     protected fun graphics() {
         if (!ready()) return
         val pkg = current ?: return
+        busy(true)
         Thread {
             try {
                 snap(listOf())
@@ -228,6 +231,7 @@ abstract class LogicActivity : BaseActivity() {
     protected fun restore() {
         if (!ready()) return
         if (!prefs.contains("saved")) { log("Нечего возвращать"); return }
+        busy(true)
         Thread {
             try {
                 log("— Возврат —")
