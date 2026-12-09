@@ -30,6 +30,7 @@ abstract class ToolsActivity : LogicActivity() {
         val pkg = current ?: return
         val choice = listOf("angle", "native", "default")[spDrv.selectedItemPosition]
         val gd = cbDrv.isChecked
+        busy(true)
         Thread {
             try {
                 snap(listOf())
