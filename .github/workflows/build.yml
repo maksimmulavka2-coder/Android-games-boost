@@ -15,14 +15,15 @@ jobs:
         with:
           gradle-version: 8.9
       - name: Build
-        run: gradle assembleDebug --no-daemon --console=plain > build.log 2>&1
-      - name: Show errors
-        if: failure()
         run: |
-          grep -E "^e: " build.log | head -10 | while read -r l; do echo "::error::$l"; done
-          grep -A6 "What went wrong" build.log | head -12 | while read -r l; do echo "::error::$l"; done
+          gradle assembleDebug --no-daemon --console=plain > build.log 2>&1 || {
+            echo "===== ОШИБКИ СБОРКИ ====="
+            grep -E "^e: |error:|What went wrong|Execution failed|Caused by|AAPT|Unresolved|Redeclaration|Manifest" build.log | head -40
+            echo "===== КОНЕЦ ЛОГА ====="
+            tail -25 build.log
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: ZeroGame-apk
           path: build/outputs/apk/debug/*.apk
-          
