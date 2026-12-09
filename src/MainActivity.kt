@@ -185,15 +185,15 @@ class MainActivity : ToolsActivity() {
         blurIn()
     }
 
-    private lateinit var overlay: FrameLayout
+    private lateinit var busyView: FrameLayout
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val autoHide = Runnable { busy(false) }
 
     // затемнение + размытие всего экрана, пока идёт применение настроек
     override fun busy(on: Boolean) {
-        if (!::overlay.isInitialized) return
+        if (!::busyView.isInitialized) return
         handler.removeCallbacks(autoHide)
-        overlay.visibility = if (on) View.VISIBLE else View.GONE
+        busyView.visibility = if (on) View.VISIBLE else View.GONE
         if (Build.VERSION.SDK_INT >= 31) {
             root.setRenderEffect(
                 if (on) android.graphics.RenderEffect.createBlurEffect(18f, 18f, android.graphics.Shader.TileMode.CLAMP)
@@ -263,7 +263,7 @@ class MainActivity : ToolsActivity() {
             layoutParams = LinearLayout.LayoutParams(-1, dp(240))
         }
         root = ScrollView(this).apply { setBackgroundColor(bg) }
-        overlay = FrameLayout(this).apply {
+        busyView = FrameLayout(this).apply {
             visibility = View.GONE
             isClickable = true
             setBackgroundColor(Color.parseColor("#99080A0F"))
@@ -284,7 +284,7 @@ class MainActivity : ToolsActivity() {
         val frame = FrameLayout(this).apply {
             setBackgroundColor(bg)
             addView(root, FrameLayout.LayoutParams(-1, -1))
-            addView(overlay, FrameLayout.LayoutParams(-1, -1))
+            addView(busyView, FrameLayout.LayoutParams(-1, -1))
         }
         setContentView(frame)
         window.statusBarColor = bg
