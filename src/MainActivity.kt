@@ -75,6 +75,10 @@ class MainActivity : LogicActivity() {
         })
         col.addView(TextView(this).apply { text = "Игровой режим для Android"; setTextColor(Color.GRAY) })
         put(col, status)
+        col.addView(TextView(this).apply {
+            text = "Без root недоступны: смена разрешения игры, счётчик FPS и смена графического драйвера. Что не сработало, честно пишется в журнал."
+            textSize = 12f; setTextColor(Color.GRAY)
+        })
         col.addView(btn("Открыть Shizuku", Color.DKGRAY) {
             val i = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
             if (i != null) startActivity(i) else log("Shizuku не установлен")
@@ -84,7 +88,6 @@ class MainActivity : LogicActivity() {
             else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) log("Доступ уже есть")
             else Shizuku.requestPermission(1)
         })
-        put(col, btnFps)
         col.addView(btn("ВЕРНУТЬ ВСЁ", red) { restore() })
 
         col.addView(title("Выбери игру:"))
@@ -93,11 +96,9 @@ class MainActivity : LogicActivity() {
             row.setOnClickListener { showGame(a.pkg) }
             col.addView(row)
         }
-
         col.addView(title("Журнал:"))
         put(col, logScroll)
         col.addView(btn("ДИАГНОСТИКА (копирует в буфер)", Color.DKGRAY) { diag() })
-        col.addView(btn("ДИАГНОСТИКА FPS (открой игру за 10 с)", Color.DKGRAY) { diagFps() })
         refresh()
     }
 
@@ -107,15 +108,27 @@ class MainActivity : LogicActivity() {
         val a = apps.first { it.pkg == pkg }
         val col = page()
         col.addView(btn("◀ Назад к списку игр", Color.DKGRAY) { showHome() })
-        val head = appRow(a.icon, a.label, a.pkg)
-        col.addView(head)
+        col.addView(appRow(a.icon, a.label, a.pkg))
         put(col, status)
         col.addView(btn("▶ ВКЛЮЧИТЬ РЕЖИМ И ЗАПУСТИТЬ", green) { enable(true) })
+
+        col.addView(title("1. Игровой режим"))
+        listOf(cbGm, cbKill, cbBg, cbDnd, cbScan, cbDex, cbDrv, cb90).forEach { put(col, it) }
         col.addView(btn("Только включить режим", blue) { enable(false) })
-        col.addView(title("Что включить:"))
-        listOf(cb90, cbAnim, cbGm, cbKill, cbBg, cbDnd, cbScan, cbDex, cbFps).forEach { put(col, it) }
-        put(col, spDriver)
-        put(col, spScale)
+
+        col.addView(title("2. Визуальная плавность"))
+        put(col, spAnim)
+        put(col, cbBlur)
+        put(col, cbFpm)
+        col.addView(btn("Применить плавность", blue) { smooth() })
+
+        col.addView(title("3. Тени и текстуры (нагрузка на графику)"))
+        col.addView(TextView(this).apply {
+            text = "Тени и текстуры игры снаружи изменить нельзя. Кнопка ниже включает игровой профиль, режет фоновую нагрузку и чистит кэш. Сами тени, текстуры и сглаживание поставь в настройках игры: тени — выкл, текстуры — низкие, лимит FPS — 30 или 60."
+            textSize = 13f; setTextColor(Color.LTGRAY)
+        })
+        col.addView(btn("Снизить нагрузку на графику", blue) { graphics() })
+
         col.addView(btn("ВЕРНУТЬ ВСЁ", red) { restore() })
         col.addView(title("Журнал:"))
         put(col, logScroll)
@@ -129,26 +142,20 @@ class MainActivity : LogicActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        cb90 = check("Постоянные 90 Гц", true)
-        cbAnim = check("Выключить анимации", true)
-        cbGm = check("Game Mode: производительность (Android 12+)", true)
+        cbGm = check("Game Mode: профиль производительности", true)
         cbKill = check("Закрыть фоновые приложения", true)
         cbBg = check("Запретить фон приложениям (до отката)", true)
         cbDnd = check("Не беспокоить на время игры", false)
         cbScan = check("Выкл. фоновый поиск Wi-Fi/Bluetooth", true)
         cbDex = check("Оптимизировать код игры (dexopt)", false)
-        cbFps = check("Счётчик FPS поверх игры", true)
-        spDriver = Spinner(this).apply {
+        cbDrv = check("Game Driver для игры (экспериментально)", false)
+        cb90 = check("Попытаться включить 90 Гц (с проверкой)", false)
+        cbBlur = check("Отключить размытие окон", true)
+        cbFpm = check("Фиксированный режим производительности", false)
+        spAnim = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("Драйвер: не менять", "Драйвер: ANGLE (через Vulkan)", "Драйвер: нативный GLES")
-            )
-        }
-        spScale = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("Разрешение игры: не менять", "Разрешение игры: 0.9x", "Разрешение игры: 0.8x",
-                    "Разрешение игры: 0.7x", "Разрешение игры: 0.6x")
+                listOf("Шкала анимаций: выключить (0x)", "Шкала анимаций: быстрее (0.5x)")
             )
         }
         status = TextView(this).apply { textSize = 15f; setPadding(0, dp(8), 0, dp(8)) }
@@ -158,17 +165,15 @@ class MainActivity : LogicActivity() {
         logScroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#060708"))
             addView(logView)
-            layoutParams = LinearLayout.LayoutParams(-1, dp(180))
+            layoutParams = LinearLayout.LayoutParams(-1, dp(220))
         }
-        btnFps = btn(if (FpsService.active) "СЧЁТЧИК FPS: ВЫКЛЮЧИТЬ" else "СЧЁТЧИК FPS: ВКЛЮЧИТЬ", blue) { toggleFps() }
         root = ScrollView(this).apply { setBackgroundColor(bg) }
         setContentView(root)
         showHome()
         Shizuku.addRequestPermissionResultListener(permListener)
         Shizuku.addBinderReceivedListenerSticky(binderListener)
-        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
         refresh()
-        if (prefs.contains("saved")) log("Режим был включён. Нажми «ВЕРНУТЬ ВСЁ», чтобы откатить")
+        if (prefs.contains("saved")) log("Есть применённые изменения. «ВЕРНУТЬ ВСЁ» откатит их")
     }
 
     override fun onDestroy() {
@@ -177,4 +182,3 @@ class MainActivity : LogicActivity() {
         super.onDestroy()
     }
 }
-
