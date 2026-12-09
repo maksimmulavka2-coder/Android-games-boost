@@ -20,111 +20,144 @@ import org.json.JSONObject
 import rikka.shizuku.Shizuku
 
 abstract class LogicActivity : BaseActivity() {
-    protected fun enable(launch: Boolean = false) {
+    private val k90 = listOf("system min_refresh_rate", "system peak_refresh_rate", "system user_refresh_rate")
+    private val kDev = listOf("global unisoc.display_refreshrate", "global vivo_screen_refresh_rate_mode")
+    private val kAnim = listOf(
+        "global window_animation_scale", "global transition_animation_scale",
+        "global animator_duration_scale", "global disable_window_blurs"
+    )
+    private val kZen = "global zen_mode"
+    private val kScan = listOf("global wifi_scan_always_enabled", "global ble_scan_always_enabled")
+    private val kDrv = "global game_driver_opt_in_apps"
+
+    // ---------- снимок исходных значений (хранится первым значением, повторно не затирается) ----------
+    private fun saved() = JSONObject(prefs.getString("saved", "{}")!!)
+
+    private fun snap(keys: List<String>) {
+        val s = saved()
+        keys.forEach { if (!s.has(it)) s.put(it, sh("settings get $it")) }
+        prefs.edit().putString("saved", s.toString()).apply()
+    }
+
+    private fun same(now: String, v: String) =
+        now == v || (now.toDoubleOrNull() != null && now.toDoubleOrNull() == v.toDoubleOrNull())
+
+    private fun setv(k: String, v: String): Boolean {
+        sh("settings put $k $v")
+        return same(sh("settings get $k"), v)
+    }
+
+    private fun back(keys: List<String>) {
+        val s = saved()
+        keys.forEach {
+            if (s.has(it)) {
+                val v = s.getString(it)
+                if (v == "null" || v.isEmpty()) sh("settings delete $it") else sh("settings put $it $v")
+            }
+        }
+    }
+
+    private fun addSet(name: String, items: Collection<String>) {
+        prefs.edit().putStringSet(name, prefs.getStringSet(name, emptySet())!! + items).apply()
+    }
+
+    private fun isBad(r: String) = Regex("(?i)exception|error|unknown|not found|denied|usage|invalid").containsMatchIn(r)
+
+    // ---------- отдельные действия ----------
+    private fun gameProfile(pkg: String) {
+        val r = sh("cmd game mode performance $pkg")
+        if (isBad(r)) log("Game Mode: не поддерживается этой прошивкой ($r)")
+        else {
+            addSet("games", listOf(pkg))
+            log("Game Mode: профиль «производительность» принят системой (ошибок нет, эффект зависит от игры)")
+        }
+    }
+
+    private fun background(pkg: String, kill: Boolean, bgOff: Boolean) {
+        val keep = HashSet<String>()
+        keep.add(pkg); keep.add(packageName); keep.add("moe.shizuku.privileged.api")
+        packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+            ?.activityInfo?.packageName?.let { keep.add(it) }
+        keep.add(sh("settings get secure default_input_method").substringBefore('/'))
+        val targets = packageManager.getInstalledApplications(0)
+            .filter { (it.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0 }
+            .map { it.packageName }.filter { it !in keep }
+        if (bgOff) {
+            addSet("bg", targets)
+            targets.forEach {
+                sh("cmd appops set $it RUN_IN_BACKGROUND ignore; cmd appops set $it RUN_ANY_IN_BACKGROUND ignore")
+            }
+            log("Фон запрещён для приложений: ${targets.size} (вернётся кнопкой «Вернуть всё»)")
+        }
+        if (kill) {
+            targets.forEach { sh("am force-stop $it") }
+            sh("am kill-all")
+            log("Закрыто фоновых приложений: ${targets.size}")
+        }
+    }
+
+    private fun is90() = sh("dumpsys display | grep mActiveSfDisplayMode").contains("peakRefreshRate=90")
+
+    private fun try90() {
+        val dev = kDev.filter { sh("settings get $it") != "null" }
+        val keys = k90 + dev
+        snap(keys)
+        keys.forEach { if (it.startsWith("system") || it.contains("unisoc")) setv(it, "90") }
+        Thread.sleep(1500)
+        var ok = is90()
+        val vk = "global vivo_screen_refresh_rate_mode"
+        if (!ok && vk in dev) for (v in listOf("2", "0", "3")) {
+            setv(vk, v)
+            Thread.sleep(1500)
+            if (is90()) { ok = true; break }
+        }
+        if (ok) log("90 Гц: включена, подтверждено системой")
+        else {
+            back(keys)
+            log("90 Гц: НЕ СРАБОТАЛО. Прошивка не даёт сменить частоту без root/спец. средств, значения возвращены.")
+        }
+    }
+
+    // ---------- инструмент 1: игровой режим ----------
+    protected fun enable(launch: Boolean) {
         if (!ready()) return
-        val sel = listOfNotNull(current)
-        if (sel.isEmpty()) { log("Выбери хотя бы одну игру"); return }
-        if (prefs.contains("saved")) {
-            log("Режим уже включён")
-            if (launch) packageManager.getLaunchIntentForPackage(sel[0])?.let { startActivity(it) }
-            return
-        }
-        if (cbFps.isChecked && !Settings.canDrawOverlays(this)) {
-            log("Разреши «Поверх других окон» для ZeroGame и нажми ВКЛ снова")
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            return
-        }
-        val drv = spDriver.selectedItemPosition
-        val d90 = cb90.isChecked
-        val anim = cbAnim.isChecked
-        val kill = cbKill.isChecked
-        val gm = cbGm.isChecked
-        val fps = cbFps.isChecked
-        val dnd = cbDnd.isChecked; val scan = cbScan.isChecked
-        val bg = cbBg.isChecked; val dex = cbDex.isChecked
-        val scale = listOf("", "0.9", "0.8", "0.7", "0.6")[spScale.selectedItemPosition]
+        val pkg = current ?: return
+        val gm = cbGm.isChecked; val kill = cbKill.isChecked; val bgOff = cbBg.isChecked
+        val dnd = cbDnd.isChecked; val scan = cbScan.isChecked; val dex = cbDex.isChecked
+        val drv = cbDrv.isChecked; val d90 = cb90.isChecked
         Thread {
             try {
-                val saved = JSONObject()
-                settingsKeys.forEach { saved.put(it, sh("settings get $it")) }
-                prefs.edit().putString("saved", saved.toString()).putStringSet("games", sel.toSet()).putBoolean("dex", dex).putBoolean("pm", d90).apply()
-                log("Старые настройки сохранены")
-
-                if (d90) {
-                    listOf("min_refresh_rate", "peak_refresh_rate", "user_refresh_rate").forEach { k ->
-                        val r = sh("settings put system $k 90")
-                        if (r.isNotEmpty()) log("$k: $r")
-                    }
-                    log("90 Гц записано: min=" + sh("settings get system min_refresh_rate") +
-                        " peak=" + sh("settings get system peak_refresh_rate"))
-                    // Unisoc (realme C61 и др.): свой ключ частоты
-                    sh("settings put global unisoc.display_refreshrate 90")
-                    // Android 14+: предпочитаемый режим экрана
-                    val wh = Regex("(\\d+)x(\\d+)").find(sh("wm size"))
-                    if (wh != null) {
-                        val r = sh("cmd display set-user-preferred-display-mode ${wh.groupValues[1]} ${wh.groupValues[2]} 90")
-                        if (r.isNotEmpty()) log("режим экрана: $r")
-                    }
-                    log("Дисплей: " + sh("dumpsys display | grep -i -E 'mActiveModeId|renderFrameRate' | head -2").replace("\n", " | "))
+                snap(listOf())
+                log("— Игровой режим —")
+                if (gm) gameProfile(pkg)
+                if (kill || bgOff) background(pkg, kill, bgOff)
+                if (dnd) {
+                    snap(listOf(kZen))
+                    log(if (setv(kZen, "1")) "Не беспокоить: включено" else "Не беспокоить: не применилось")
                 }
-                if (drv > 0) {
-                    val v = if (drv == 1) "angle" else "native"
-                    sh("settings put global angle_gl_driver_selection_pkgs ${sel.joinToString(",")}")
-                    sh("settings put global angle_gl_driver_selection_values ${sel.joinToString(",") { v }}")
-                    log("Драйвер: $v (перезапусти игру)")
-                }
-                if (anim) {
-                    sh("settings put global window_animation_scale 0")
-                    sh("settings put global transition_animation_scale 0")
-                    sh("settings put global animator_duration_scale 0")
-                    log("Анимации выключены")
-                }
-                if (gm) sel.forEach { log("Game Mode ${it}: " + sh("cmd game mode performance $it").ifEmpty { "ok" }) }
-                if (dnd) { sh("settings put global zen_mode 1"); log("Не беспокоить: вкл") }
                 if (scan) {
-                    sh("settings put global wifi_scan_always_enabled 0")
-                    sh("settings put global ble_scan_always_enabled 0")
-                    log("Фоновый поиск Wi-Fi/Bluetooth выключен")
+                    snap(kScan)
+                    val a = setv(kScan[0], "0"); val b = setv(kScan[1], "0")
+                    log(if (a && b) "Фоновый поиск Wi-Fi/Bluetooth: выключен" else "Фоновый поиск: не применился (прошивка не разрешает)")
                 }
-                if (scale.isNotEmpty()) sel.forEach {
-                    log("Разрешение $it x$scale: " + sh("cmd game set --mode performance --downscale $scale $it").ifEmpty { "ok" })
+                if (dex) {
+                    prefs.edit().putBoolean("dex", true).apply()
+                    addSet("games", listOf(pkg))
+                    log("Компиляция кода игры (до минуты)...")
+                    val r = sh("cmd package compile -m speed-profile -f $pkg")
+                    log(if (isBad(r)) "dexopt: не удалось ($r)" else "dexopt: готово")
                 }
-                if (dex) sel.forEach {
-                    log("Компиляция $it (до минуты)...")
-                    sh("cmd package compile -m speed-profile -f $it")
+                if (drv) {
+                    snap(listOf(kDrv))
+                    log(
+                        if (setv(kDrv, pkg)) "Game Driver: значение записано. Работает ли драйвер на этом телефоне, приложение проверить не может; перезапусти игру"
+                        else "Game Driver: значение не записалось"
+                    )
                 }
-                if (kill || bg) {
-                    val keep = HashSet<String>(sel)
-                    keep += packageName
-                    keep += "moe.shizuku.privileged.api"
-                    packageManager.resolveActivity(
-                        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0
-                    )?.activityInfo?.packageName?.let { keep += it }
-                    sh("settings get secure default_input_method").substringBefore('/').let { keep += it }
-                    val targets = packageManager.getInstalledApplications(0)
-                        .filter { (it.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0 }
-                        .map { it.packageName }.filter { it !in keep }
-                    if (bg) {
-                        prefs.edit().putStringSet("bg", targets.toSet()).apply()
-                        targets.forEach {
-                            sh("cmd appops set $it RUN_IN_BACKGROUND ignore; cmd appops set $it RUN_ANY_IN_BACKGROUND ignore")
-                        }
-                        log("Фон запрещён для приложений: ${targets.size}")
-                    }
-                    if (kill) {
-                        targets.forEach { sh("am force-stop $it") }
-                        sh("am kill-all")
-                        log("Закрыто фоновых приложений: ${targets.size}")
-                    }
-                }
-                if (fps) runOnUiThread {
-                    startForegroundService(Intent(this, FpsService::class.java))
-                    log("Счётчик FPS запущен")
-                }
+                if (d90) try90()
+                log("ℹ Недоступно без root и пропущено: смена разрешения игры, счётчик FPS, смена графического драйвера (ANGLE).")
                 log("ГОТОВО")
-                if (launch) runOnUiThread {
-                    packageManager.getLaunchIntentForPackage(sel[0])?.let { startActivity(it) }
-                }
+                if (launch) runOnUiThread { packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) } }
             } catch (e: Exception) {
                 log("Ошибка: ${e.message}")
             }
@@ -132,38 +165,97 @@ abstract class LogicActivity : BaseActivity() {
         }.start()
     }
 
-    // ---------- вернуть ----------
+    // ---------- инструмент 2: визуальная плавность ----------
+    protected fun smooth() {
+        if (!ready()) return
+        val sc = if (spAnim.selectedItemPosition == 0) "0" else "0.5"
+        val blur = cbBlur.isChecked; val fpm = cbFpm.isChecked
+        Thread {
+            try {
+                snap(kAnim)
+                log("— Визуальная плавность —")
+                val ok = kAnim.take(3).map { setv(it, sc) }.all { it }
+                log(if (ok) "Анимации: шкала x$sc, значения проверены" else "Анимации: часть значений не применилась")
+                if (blur) log(
+                    if (setv("global disable_window_blurs", "1")) "Размытие окон: выключено"
+                    else "Размытие окон: не поддерживается этой прошивкой"
+                )
+                if (fpm) {
+                    val r = sh("cmd power set-fixed-performance-mode-enabled true")
+                    if (isBad(r)) log("Фиксированный режим производительности: не поддерживается ($r)")
+                    else {
+                        prefs.edit().putBoolean("fpm", true).apply()
+                        log("Фиксированный режим производительности: команда принята (проверить эффект нельзя)")
+                    }
+                }
+                log("ГОТОВО")
+            } catch (e: Exception) {
+                log("Ошибка: ${e.message}")
+            }
+            runOnUiThread { refresh() }
+        }.start()
+    }
+
+    // ---------- инструмент 3: нагрузка на графику ----------
+    protected fun graphics() {
+        if (!ready()) return
+        val pkg = current ?: return
+        Thread {
+            try {
+                snap(listOf())
+                log("— Снижение нагрузки на графику —")
+                gameProfile(pkg)
+                background(pkg, true, true)
+                val r = sh("pm trim-caches 4G")
+                log(if (isBad(r)) "Очистка кэша: не поддерживается ($r)" else "Очистка кэша приложений: команда выполнена")
+                log("ℹ Тени и текстуры игры снаружи изменить нельзя. Поставь в самой игре: тени — выкл, текстуры — низкие, сглаживание — выкл, лимит FPS — 30 или 60.")
+                log("ГОТОВО")
+            } catch (e: Exception) {
+                log("Ошибка: ${e.message}")
+            }
+            runOnUiThread { refresh() }
+        }.start()
+    }
+
+    // ---------- вернуть всё ----------
     protected fun restore() {
         if (!ready()) return
         if (!prefs.contains("saved")) { log("Нечего возвращать"); return }
         Thread {
             try {
-                runOnUiThread { stopService(Intent(this, FpsService::class.java)) }
-                val saved = JSONObject(prefs.getString("saved", "{}")!!)
-                saved.keys().forEach { k ->
-                    val v = saved.getString(k)
-                    val r = if (v == "null" || v.isEmpty()) sh("settings delete $k") else sh("settings put $k $v")
-                    log("$k → $v" + if (r.isNotEmpty()) " [$r]" else "")
+                log("— Возврат —")
+                val s = saved()
+                var bad = 0
+                s.keys().forEach { k ->
+                    val v = s.getString(k)
+                    if (v == "null" || v.isEmpty()) sh("settings delete $k") else sh("settings put $k $v")
+                    val now = sh("settings get $k")
+                    if (same(now, v)) log("✓ $k = $v") else { bad++; log("✗ $k: сейчас $now, было $v") }
                 }
-                if (prefs.getBoolean("pm", false))
-                    log("Режим экрана: " + sh("cmd display clear-user-preferred-display-mode").ifEmpty { "сброшен" })
                 val dexed = prefs.getBoolean("dex", false)
                 prefs.getStringSet("games", emptySet())!!.forEach {
                     sh("cmd game reset $it"); sh("cmd game mode standard $it")
                     if (dexed) sh("cmd package compile --reset $it")
                 }
-                prefs.getStringSet("bg", emptySet())!!.forEach {
+                val bgs = prefs.getStringSet("bg", emptySet())!!
+                bgs.forEach {
                     sh("cmd appops set $it RUN_IN_BACKGROUND default; cmd appops set $it RUN_ANY_IN_BACKGROUND default")
                 }
-                log("Game Mode, разрешение и фон возвращены")
+                if (bgs.isNotEmpty()) log("✓ Фон разрешён обратно: ${bgs.size} приложений")
+                if (prefs.getBoolean("fpm", false)) {
+                    sh("cmd power set-fixed-performance-mode-enabled false")
+                    log("✓ Фиксированный режим производительности выключен")
+                }
+                val keep = prefs.getString("saved", "{}")
                 prefs.edit().clear().apply()
-                log("Все настройки возвращены")
+                if (bad > 0) {
+                    prefs.edit().putString("saved", keep).apply()
+                    log("Не вернулось параметров: $bad. Нажми «Вернуть всё» ещё раз или проверь вручную.")
+                } else log("ВСЁ ВОЗВРАЩЕНО")
             } catch (e: Exception) {
                 log("Ошибка: ${e.message}")
             }
             runOnUiThread { refresh() }
         }.start()
     }
-
-    // ---------- UI ----------
 }
