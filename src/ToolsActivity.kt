@@ -17,7 +17,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import org.json.JSONObject
-import rikka.shizuku.Shizukuabstract class ToolsActivity : LogicActivity() {
+import rikka.shizuku.Shizuku
+
+abstract class ToolsActivity : LogicActivity() {
     private val kPkgs = "global angle_gl_driver_selection_pkgs"
     private val kVals = "global angle_gl_driver_selection_values"
     private val kGd = "global game_driver_opt_in_apps"
