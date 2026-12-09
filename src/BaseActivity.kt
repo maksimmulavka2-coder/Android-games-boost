@@ -39,6 +39,10 @@ abstract class BaseActivity : Activity() {
     protected lateinit var cbBlur: CheckBox
     protected lateinit var cbFpm: CheckBox
     protected lateinit var spAnim: Spinner
+    protected lateinit var spDrv: Spinner
+    protected lateinit var cbIdle: CheckBox
+    protected lateinit var cbLat: CheckBox
+    protected lateinit var cbDs: CheckBox
     protected var current: String? = null
     protected val prefs by lazy { getSharedPreferences("zg", MODE_PRIVATE) }
 
