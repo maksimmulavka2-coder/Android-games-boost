@@ -20,10 +20,11 @@ import org.json.JSONObject
 import rikka.shizuku.Shizuku
 
 abstract class BaseActivity : Activity() {
-    protected val bg = Color.parseColor("#0F1115")
+    protected val bg = Color.parseColor("#0B0D12")
     protected val green = Color.parseColor("#2ECC71")
-    protected val red = Color.parseColor("#E74C3C")
-    protected val blue = Color.parseColor("#2F6FDE")
+    protected val red = Color.parseColor("#EF4444")
+    protected val blue = Color.parseColor("#3B82F6")
+    protected val neutral = Color.parseColor("#262C3A")
 
     protected lateinit var status: TextView
     protected lateinit var logView: TextView
@@ -62,7 +63,10 @@ abstract class BaseActivity : Activity() {
         runOnUiThread { Toast.makeText(this, s, Toast.LENGTH_LONG).show() }
     }
 
+    protected open fun busy(on: Boolean) {}
+
     protected fun refresh() {
+        busy(false)
         if (!::status.isInitialized) return
         val on = prefs.contains("saved")
         status.text = when {
@@ -71,7 +75,8 @@ abstract class BaseActivity : Activity() {
             on -> "Изменения применены (откат: «Вернуть всё»)"
             else -> "Готово · ничего не изменено"
         }
-        status.setTextColor(if (on) green else Color.LTGRAY)
+        status.setTextColor(if (on) green else Color.parseColor("#C9CEDA"))
+        status.background = rounded(Color.parseColor(if (on) "#12301F" else "#1B2130"), 14)
     }
 
     protected fun ready(): Boolean {
@@ -107,15 +112,31 @@ abstract class BaseActivity : Activity() {
         }.start()
     }
 
+    protected fun rounded(color: Int, r: Int, stroke: Int = 0) = android.graphics.drawable.GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(r).toFloat()
+        if (stroke != 0) setStroke(dp(1), stroke)
+    }
+
     protected fun btn(text: String, color: Int, onClick: () -> Unit) = Button(this).apply {
         this.text = text
+        isAllCaps = false
+        textSize = 15f
+        setTypeface(null, Typeface.BOLD)
         setTextColor(Color.WHITE)
-        setBackgroundColor(color)
+        background = rounded(color, 26)
+        minHeight = dp(52)
+        minimumHeight = dp(52)
         setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
     }
 
     protected fun check(text: String, on: Boolean) = CheckBox(this).apply {
-        this.text = text; isChecked = on; setTextColor(Color.WHITE)
+        this.text = text
+        isChecked = on
+        textSize = 14f
+        setTextColor(Color.parseColor("#E8EAF0"))
+        buttonTintList = android.content.res.ColorStateList.valueOf(green)
+        setPadding(dp(4), dp(6), dp(4), dp(6))
     }
 }
