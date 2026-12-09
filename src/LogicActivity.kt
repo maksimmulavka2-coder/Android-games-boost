@@ -31,23 +31,23 @@ abstract class LogicActivity : BaseActivity() {
     private val kDrv = "global game_driver_opt_in_apps"
 
     // ---------- снимок исходных значений (хранится первым значением, повторно не затирается) ----------
-    private fun saved() = JSONObject(prefs.getString("saved", "{}")!!)
+    protected fun saved() = JSONObject(prefs.getString("saved", "{}")!!)
 
-    private fun snap(keys: List<String>) {
+    protected fun snap(keys: List<String>) {
         val s = saved()
         keys.forEach { if (!s.has(it)) s.put(it, sh("settings get $it")) }
         prefs.edit().putString("saved", s.toString()).apply()
     }
 
-    private fun same(now: String, v: String) =
+    protected fun same(now: String, v: String) =
         now == v || (now.toDoubleOrNull() != null && now.toDoubleOrNull() == v.toDoubleOrNull())
 
-    private fun setv(k: String, v: String): Boolean {
+    protected fun setv(k: String, v: String): Boolean {
         sh("settings put $k $v")
         return same(sh("settings get $k"), v)
     }
 
-    private fun back(keys: List<String>) {
+    protected fun back(keys: List<String>) {
         val s = saved()
         keys.forEach {
             if (s.has(it)) {
@@ -57,11 +57,18 @@ abstract class LogicActivity : BaseActivity() {
         }
     }
 
-    private fun addSet(name: String, items: Collection<String>) {
+    protected fun addSet(name: String, items: Collection<String>) {
         prefs.edit().putStringSet(name, prefs.getStringSet(name, emptySet())!! + items).apply()
     }
 
-    private fun isBad(r: String) = Regex("(?i)exception|error|unknown|not found|denied|usage|invalid").containsMatchIn(r)
+    protected fun isBad(r: String) = Regex("(?i)exception|error|unknown|not found|denied|usage|invalid").containsMatchIn(r)
+
+    protected open fun extras(pkg: String) {}
+
+    protected fun ramMb(): Long {
+        val kb = Regex("(\\d+)").find(sh("grep MemAvailable /proc/meminfo"))?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        return kb / 1024
+    }
 
     // ---------- отдельные действия ----------
     private fun gameProfile(pkg: String) {
@@ -124,10 +131,11 @@ abstract class LogicActivity : BaseActivity() {
         val pkg = current ?: return
         val gm = cbGm.isChecked; val kill = cbKill.isChecked; val bgOff = cbBg.isChecked
         val dnd = cbDnd.isChecked; val scan = cbScan.isChecked; val dex = cbDex.isChecked
-        val drv = cbDrv.isChecked; val d90 = cb90.isChecked
+        val d90 = cb90.isChecked
         Thread {
             try {
                 snap(listOf())
+                val ram0 = ramMb()
                 log("— Игровой режим —")
                 if (gm) gameProfile(pkg)
                 if (kill || bgOff) background(pkg, kill, bgOff)
@@ -147,17 +155,16 @@ abstract class LogicActivity : BaseActivity() {
                     val r = sh("cmd package compile -m speed-profile -f $pkg")
                     log(if (isBad(r)) "dexopt: не удалось ($r)" else "dexopt: готово")
                 }
-                if (drv) {
-                    snap(listOf(kDrv))
-                    log(
-                        if (setv(kDrv, pkg)) "Game Driver: значение записано. Работает ли драйвер на этом телефоне, приложение проверить не может; перезапусти игру"
-                        else "Game Driver: значение не записалось"
-                    )
-                }
                 if (d90) try90()
-                log("ℹ Недоступно без root и пропущено: смена разрешения игры, счётчик FPS, смена графического драйвера (ANGLE).")
+                extras(pkg)
+                Thread.sleep(1500)
+                log("ОЗУ доступно: было $ram0 МБ, стало ${ramMb()} МБ")
+                log("ℹ Недоступно без root и пропущено: смена разрешения игры и счётчик FPS.")
                 log("ГОТОВО")
-                if (launch) runOnUiThread { packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) } }
+                if (launch) {
+                    if (prefs.getBoolean("drv", false)) sh("am force-stop $pkg")
+                    runOnUiThread { packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) } }
+                }
             } catch (e: Exception) {
                 log("Ошибка: ${e.message}")
             }
@@ -245,6 +252,18 @@ abstract class LogicActivity : BaseActivity() {
                 if (prefs.getBoolean("fpm", false)) {
                     sh("cmd power set-fixed-performance-mode-enabled false")
                     log("✓ Фиксированный режим производительности выключен")
+                }
+                if (prefs.getBoolean("lat", false)) {
+                    sh("cmd wifi force-low-latency-mode disabled")
+                    log("✓ Wi-Fi: низкая задержка выключена")
+                }
+                prefs.getStringSet("idle", emptySet())!!.forEach { sh("cmd deviceidle whitelist -$it") }
+                prefs.all.keys.filter { it.startsWith("bucket_") }.forEach { k ->
+                    sh("am set-standby-bucket ${k.removePrefix("bucket_")} ${prefs.getString(k, "working_set")}")
+                }
+                if (prefs.getString("ds_prev", "") == "off") {
+                    sh("cmd netpolicy set restrict-background false")
+                    log("✓ Экономия трафика выключена")
                 }
                 val keep = prefs.getString("saved", "{}")
                 prefs.edit().clear().apply()
